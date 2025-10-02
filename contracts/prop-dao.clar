@@ -18,10 +18,17 @@
 (define-constant ERR_WINNING_BID_ALREADY_SELECTED (err u411))
 (define-constant ERR_INSUFFICIENT_TOKENS (err u412))
 (define-constant ERR_INVALID_STATUS (err u413))
+(define-constant ERR_INVALID_AMOUNT (err u414))
+(define-constant ERR_INVALID_PRINCIPAL (err u415))
+(define-constant ERR_EMPTY_DESCRIPTION (err u416))
 
 ;; --- Tokens and Data
 (define-fungible-token prop-gov-token)
 (define-data-var next-proposal-id uint u0)
+
+;; --- Constants for validation
+(define-constant MAX_MINT_AMOUNT u1000000000000) ;; 1 million tokens max per mint
+(define-constant MIN_DESCRIPTION_LENGTH u10)
 
 ;; --- Maps
 (define-map registered-contractors principal bool)
@@ -47,10 +54,25 @@
 
 (define-map job-escrow uint uint)
 
+;; --- Helper Functions ---
+(define-private (is-valid-principal (who principal))
+    (not (is-eq who CONTRACT_OWNER))
+)
+
+(define-private (is-valid-description (desc (string-utf8 256)))
+    (>= (len desc) MIN_DESCRIPTION_LENGTH)
+)
+
+(define-private (is-valid-bid-details (details (string-utf8 128)))
+    (> (len details) u0)
+)
+
 ;; --- Admin & Setup ---
 (define-public (register-contractor (who principal))
     (begin
         (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_NOT_AUTHORIZED)
+        (asserts! (is-valid-principal who) ERR_INVALID_PRINCIPAL)
+        (asserts! (not (is-eq who DAO_TREASURY)) ERR_INVALID_PRINCIPAL)
         (ok (map-set registered-contractors who true))
     )
 )
@@ -58,6 +80,9 @@
 (define-public (mint-gov-tokens (recipient principal) (amount uint))
     (begin
         (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_NOT_AUTHORIZED)
+        (asserts! (> amount u0) ERR_INVALID_AMOUNT)
+        (asserts! (<= amount MAX_MINT_AMOUNT) ERR_INVALID_AMOUNT)
+        (asserts! (is-valid-principal recipient) ERR_INVALID_PRINCIPAL)
         (ft-mint? prop-gov-token amount recipient)
     )
 )
@@ -70,6 +95,7 @@
         (token-balance (ft-get-balance prop-gov-token proposer))
     )
         (asserts! (> token-balance u0) ERR_INSUFFICIENT_TOKENS)
+        (asserts! (is-valid-description description) ERR_EMPTY_DESCRIPTION)
         (map-set proposals proposal-id {
             proposer: proposer,
             description: description,
@@ -129,7 +155,8 @@
     )
         (asserts! (is-eq (get status proposal) "bidding") ERR_BIDDING_NOT_OPEN)
         (asserts! is-registered ERR_CONTRACTOR_NOT_REGISTERED)
-        (asserts! (> amount u0) ERR_NOT_AUTHORIZED)
+        (asserts! (> amount u0) ERR_INVALID_AMOUNT)
+        (asserts! (is-valid-bid-details details) ERR_EMPTY_DESCRIPTION)
         (map-set bids {proposal-id: proposal-id, contractor: contractor} {amount: amount, details: details})
         (ok true)
     )
@@ -143,6 +170,7 @@
         (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_NOT_AUTHORIZED)
         (asserts! (is-eq (get status proposal) "bidding") ERR_BIDDING_NOT_OPEN)
         (asserts! (is-none (get winning-bid-id proposal)) ERR_WINNING_BID_ALREADY_SELECTED)
+        (asserts! (is-valid-principal contractor) ERR_INVALID_PRINCIPAL)
         (map-set proposals proposal-id (merge proposal {
             status: "funded", 
             winning-bid-id: (some u1), 
@@ -160,6 +188,7 @@
     )
         (asserts! (is-eq (get status proposal) "funded") ERR_INVALID_STATUS)
         (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_NOT_AUTHORIZED)
+        (asserts! (> escrow-amount u0) ERR_INVALID_AMOUNT)
         (try! (stx-transfer? escrow-amount tx-sender DAO_TREASURY))
         (ok true)
     )
@@ -173,6 +202,7 @@
     )
         (asserts! (is-eq (get status proposal) "funded") ERR_INVALID_STATUS)
         (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_NOT_AUTHORIZED)
+        (asserts! (> escrow-amount u0) ERR_INVALID_AMOUNT)
         (try! (as-contract (stx-transfer? escrow-amount tx-sender contractor)))
         (map-set proposals proposal-id (merge proposal {status: "complete"}))
         (map-delete job-escrow proposal-id)
@@ -207,4 +237,8 @@
 
 (define-read-only (get-total-supply)
     (ft-get-supply prop-gov-token)
+)
+
+(define-read-only (get-next-proposal-id)
+    (var-get next-proposal-id)
 )
